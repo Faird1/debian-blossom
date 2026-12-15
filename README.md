@@ -13,11 +13,7 @@
 - авто-расширение корневого раздела при первом запуске (`resize-rootfs.service`);
 - уникальные SSH host-ключи генерируются при первом запуске (`ssh-host-keys.service`), `machine-id` не зашит в образ.
 
-Чего здесь **нет** (это личные доработки, они лежат в приватном `Faird1/debiani`):
-- charge-limit / battery-guard / cpu-freq-policy / battery CLI;
-- ZRAM, earlyoom, sysctl-тюнинга и hardening;
-- UFW, Cockpit, Tailscale, Podman, unattended-upgrades;
-- дополнительных пакетов и сервисов.
+Репозиторий намеренно минимальный: только базовая система Debian и минимальная аппаратная обвязка для загрузки и сети. Дополнительные сервисы и пакеты (battery-скрипты, ZRAM/тюнинг, UFW, Cockpit, Tailscale, Podman, earlyoom и т.п.) в образ не входят.
 
 Ядро и образ не запускались на реальном устройстве после этой сборки — проверка ограничена CI-сборкой, `debugfs`-валидацией и контрольными суммами. Прошивка стирает `userdata`; перед ней сделай бэкап разделов и держи под рукой `mtkclient` / SP Flash Tool.
 

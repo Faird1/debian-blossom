@@ -167,16 +167,6 @@ jobs:
           echo "TAG=debian-$(date +'%Y%m%d-%H%M%S')-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           ls -lh "$ARCHIVE" out_pkg/debian-blossom
 
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: debian-blossom-image
-          path: |
-            ${{ env.ARCHIVE }}
-            SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Publish GitHub Release
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: softprops/action-gh-release@v2

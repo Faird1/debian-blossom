@@ -8,7 +8,7 @@ set -euo pipefail
 # console, kernel repack (in CI), firmware, wmt-pyloader for Wi-Fi, rootfs
 # resize on first boot.
 # Not included: battery scripts, CPU/ZRAM tuning, UFW, Cockpit, Tailscale,
-# Podman, earlyoom, custom sysctl, personal services or packages.
+# Podman, earlyoom, custom sysctl, additional services or packages.
 
 DEBIAN_SUITE="${DEBIAN_SUITE:-bookworm}"
 MIRROR="${MIRROR:-http://deb.debian.org/debian}"
