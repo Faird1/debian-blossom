@@ -1,0 +1,189 @@
+name: Build clean Debian image for Redmi 9A / 9C family
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "GitHub repository with kernel releases (Image.gz, mt6765.dtb)"
+        required: false
+        default: "Faird1/kernel_xiaomi_blossom_linux"
+      kernel_tag:
+        description: "Kernel release tag (default: pinned release)"
+        required: false
+        default: "build-20261215-094729-1f9aea3"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: debian-blossom-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ALPICAN_VERSION: "4.1"
+  ALPICAN_ARCHIVE: "alpican-4.1-20260804-1934-from-linux.tar.gz"
+  ALPICAN_SHA256: "c0d0905a2127c314a8419a3c450f60f0a0f92f5be13714bc51c8409b725ef852"
+  ALPICAN_URL: "https://github.com/99-blossom/alpican/releases/download/4.1/alpican-4.1-20260804-1934-from-linux.tar.gz"
+  KERNEL_PINNED_TAG: "build-20261215-094729-1f9aea3"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout debian-blossom
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            debootstrap \
+            qemu-user-static \
+            binfmt-support \
+            e2fsprogs \
+            android-sdk-libsparse-utils \
+            python3 \
+            python3-pil \
+            librsvg2-bin \
+            fonts-dejavu-core \
+            curl \
+            tar \
+            gzip \
+            coreutils
+
+      - name: Validate scripts
+        run: |
+          bash -n build-rootfs.sh install.sh
+          sh -n rootfs/usr/local/sbin/wifi-connect
+          python3 -m py_compile repack-boot.py make-logo.py
+
+      - name: Download Alpican base (pinned)
+        run: |
+          mkdir -p alpican_dl alpican_rootfs
+          curl -fsSL -o alpican_dl/alpican.tar.gz "$ALPICAN_URL"
+          echo "${ALPICAN_SHA256}  alpican_dl/alpican.tar.gz" | sha256sum -c -
+          tar -xzf alpican_dl/alpican.tar.gz -C alpican_dl
+
+          sudo mount -o loop,ro alpican_dl/alpican/rootfs.img alpican_rootfs
+          mkdir -p firmware wmt-pyloader
+          sudo cp -a alpican_rootfs/lib/firmware/. firmware/
+          sudo cp -a alpican_rootfs/opt/wmt-pyloader/. wmt-pyloader/
+          sudo umount alpican_rootfs
+          sudo chown -R "$(id -u):$(id -g)" firmware wmt-pyloader
+
+      - name: Download kernel release (pinned)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KERNEL_REPO: ${{ github.event.inputs.kernel_repo || 'Faird1/kernel_xiaomi_blossom_linux' }}
+          KERNEL_TAG: ${{ github.event.inputs.kernel_tag || 'build-20261215-094729-1f9aea3' }}
+        run: |
+          mkdir -p kernel_dl
+          gh release download "$KERNEL_TAG" -R "$KERNEL_REPO" -D kernel_dl -p "Image.gz" -p "mt6765.dtb" -p "SHA256SUMS"
+          (cd kernel_dl && sha256sum -c SHA256SUMS --ignore-missing)
+          echo "KERNEL_TAG_RESOLVED=$KERNEL_TAG" >> "$GITHUB_ENV"
+          cat kernel_dl/Image.gz kernel_dl/mt6765.dtb > kernel_dl/Image.gz-dtb
+          ls -lh kernel_dl
+
+      - name: Repack boot.img with kernel and systemd init patch
+        run: |
+          python3 repack-boot.py \
+            --base-boot alpican_dl/alpican/boot.img \
+            --kernel kernel_dl/Image.gz-dtb \
+            --dtb kernel_dl/mt6765.dtb \
+            --output boot.img
+
+      - name: Build clean Debian rootfs image (Android sparse)
+        run: |
+          chmod +x build-rootfs.sh install.sh
+          sudo IMG_SIZE_MB=3072 ./build-rootfs.sh
+          sudo chown "$(id -u):$(id -g)" debian-blossom.img
+
+          for p in \
+            /usr/bin/python3 \
+            /usr/sbin/sshd \
+            /usr/local/sbin/wifi-connect \
+            /usr/local/sbin/wmt-pyloader-start.sh \
+            /etc/systemd/network/20-wlan.network \
+            /etc/systemd/system/wmt-pyloader.service \
+            /etc/systemd/system/ssh-host-keys.service; do
+            if ! debugfs -R "stat $p" debian-blossom.img >/dev/null 2>&1; then
+              echo "ERROR: missing $p in rootfs image" >&2
+              exit 1
+            fi
+          done
+
+          img2simg debian-blossom.img debian-blossom.sparse.img
+          mv debian-blossom.sparse.img debian-blossom.img
+          file debian-blossom.img
+          ls -lh debian-blossom.img
+
+      - name: Build Debian boot splash logo_debian.bin
+        run: |
+          if curl -fsSL -o debian_swirl.svg "https://www.debian.org/logos/openlogo-nd.svg"; then
+            rsvg-convert -w 240 debian_swirl.svg -o debian_swirl.png
+            python3 make-logo.py --base-logo alpican_dl/alpican/logo_redmi_alpine.bin --png debian_swirl.png --output logo_debian.bin
+          else
+            python3 make-logo.py --base-logo alpican_dl/alpican/logo_redmi_alpine.bin --output logo_debian.bin
+          fi
+
+      - name: Package release archive
+        run: |
+          mkdir -p out_pkg/debian-blossom
+          cp boot.img debian-blossom.img logo_debian.bin install.sh README.md out_pkg/debian-blossom/
+          cp alpican_dl/alpican/vbmeta.img \
+             alpican_dl/alpican/lk_blossom_R.img \
+             alpican_dl/alpican/oem-cdms-logo-lk.img \
+             out_pkg/debian-blossom/
+          chmod +x out_pkg/debian-blossom/install.sh
+
+          {
+            echo "debian-blossom build information"
+            echo "commit: ${GITHUB_SHA}"
+            echo "run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "alpican_version: ${ALPICAN_VERSION}"
+            echo "alpican_archive: ${ALPICAN_ARCHIVE}"
+            echo "alpican_sha256: ${ALPICAN_SHA256}"
+            echo "kernel_repo: ${{ github.event.inputs.kernel_repo || 'Faird1/kernel_xiaomi_blossom_linux' }}"
+            echo "kernel_tag: ${KERNEL_TAG_RESOLVED}"
+            echo "debian_suite: bookworm"
+            echo "image_size_mb: 3072"
+          } > out_pkg/debian-blossom/BUILD-INFO.txt
+
+          (
+            cd out_pkg/debian-blossom
+            sha256sum boot.img debian-blossom.img logo_debian.bin vbmeta.img \
+              lk_blossom_R.img oem-cdms-logo-lk.img install.sh README.md \
+              BUILD-INFO.txt > SHA256SUMS
+          )
+
+          ARCHIVE="debian-blossom-bookworm-arm64-${GITHUB_SHA::7}.tar.gz"
+          tar -czf "$ARCHIVE" -C out_pkg debian-blossom
+          sha256sum "$ARCHIVE" > SHA256SUMS.txt
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          echo "TAG=debian-$(date +'%Y%m%d-%H%M%S')-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          ls -lh "$ARCHIVE" out_pkg/debian-blossom
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-blossom-image
+          path: |
+            ${{ env.ARCHIVE }}
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: "Clean Debian Bookworm ARM64 (${{ env.TAG }})"
+          fail_on_unmatched_files: true
+          files: |
+            ${{ env.ARCHIVE }}
+            SHA256SUMS.txt
